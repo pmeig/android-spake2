@@ -1,7 +1,7 @@
 # android-spake2
 
 SPAKE2 password-authenticated key exchange for Android (and the JVM API shape of it), over the
-[RustCrypto `spake2`](https://crates.io/crates/spake2) crate, version 0.4.0, Ed25519 group.
+[RustCrypto `spake2`](https://crates.io/crates/spake2) crate, version 0.5.0-pre.0 (a pre-release), Ed25519 group.
 
 **Security notice: the `spake2` crate has had no independent security audit**, and neither has this
 binding. Decide whether that is acceptable for your use.
@@ -26,7 +26,7 @@ try (Spake2 exchange = Spake2.client(password, clientId, serverId)) {   // or Sp
 - One instance, one exchange. Limit how many wrong guesses you accept: each attempt tests one password.
 - The library wipes the key copies it makes; the `spake2` crate does not promise to wipe its state, and
   the returned Java array is yours to clear.
-- Wire compatible with a Rust peer using `spake2 = "=0.4.0"`: the client is `start_a`, the server `start_b`.
+- Wire compatible with a Rust peer using `spake2 = "=0.5.0-pre.0"`: the client is `start_a`, the server `start_b`.
 
 Android 5.0 (API 21) or later; ABIs `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`.
 
