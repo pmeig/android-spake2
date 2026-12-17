@@ -1,0 +1,85 @@
+# Manual publication of a deployment that release.yml uploaded (USER_MANAGED): what becomes public on
+# Maven Central stays there for good. Same runner, repository secrets and Vault entries as release.yml.
+# Keep this workflow on `workflow_dispatch` only.
+# A deployment already PUBLISHING or PUBLISHED is only followed: run it again to read its state.
+name: publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: id of the Central Portal deployment (UUID, in the log of the release run)
+        required: true
+
+# no checkout: the job needs nothing from the GitHub token
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  central:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, Linux, pmeig, mvn]
+    timeout-minutes: 45
+    env:
+      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+    steps:
+      - name: check the deployment id
+        run: '[[ "$DEPLOYMENT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "::error::not a UUID"; exit 1; }'
+      - name: portal token from Vault
+        uses: pmeig/github-actions/actions/secret/vault@main
+        with:
+          # never cached: the cache of this action is a downloadable artifact
+          cache: 'false'
+          role-id: ${{ secrets.VAULT_ROLE_ID }}
+          secret-id: ${{ secrets.VAULT_SECRET_ID }}
+          secrets: |
+            pmeig/cicd/data/artifactory/sonatype user | CENTRAL_USERNAME;
+            pmeig/cicd/data/artifactory/sonatype password | CENTRAL_PASSWORD;
+      - name: publish the deployment
+        run: |
+          set -euo pipefail
+          : "${CENTRAL_USERNAME:?}" "${CENTRAL_PASSWORD:?}"
+          api=https://central.sonatype.com/api/v1/publisher
+          # The token goes through stdin, never on a command line.
+          token=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          portal() {
+            printf 'Authorization: Bearer %s' "$token" |
+              curl -fsS --connect-timeout 30 --max-time 120 -X POST -H @- "$1"
+          }
+          fail() { echo "::error::$1"; exit 1; }
+          read_state() {
+            status=$(portal "$api/status?id=$DEPLOYMENT_ID") || fail "cannot read the status of $DEPLOYMENT_ID"
+            state=$(jq -er .deploymentState <<< "$status") || fail "no deploymentState in the answer of the portal"
+            echo "deployment $DEPLOYMENT_ID: $state"
+          }
+
+          read_state
+          case "$state" in
+            VALIDATED)
+              portal "$api/deployment/$DEPLOYMENT_ID" || fail "the portal refused to publish $DEPLOYMENT_ID"
+              echo "publication requested"
+              ;;
+            PUBLISHING | PUBLISHED) echo "already requested: nothing to publish" ;;
+            *)
+              jq -c '.errors // empty' <<< "$status"
+              fail "not published: the state is $state, VALIDATED is required"
+              ;;
+          esac
+
+          # up to 30 minutes; VALIDATED may last a moment after the request
+          for _ in $(seq 60)
+          do
+            read_state
+            case "$state" in
+              PUBLISHED) break ;;
+              VALIDATED | PUBLISHING) sleep 30 ;;
+              *)
+                jq -c '.errors // empty' <<< "$status"
+                fail "publication failed: final state $state"
+                ;;
+            esac
+          done
+          echo "final state: $state" >> "$GITHUB_STEP_SUMMARY"
+          [ "$state" = PUBLISHED ] || fail "still $state after 30 minutes: run this workflow again to follow it"
