@@ -1,0 +1,82 @@
+# Manual release to Maven Central. Runs on the self-hosted runner because the secrets are in the local
+# Vault. Keep this workflow on `workflow_dispatch` only, and require approval for all outside
+# contributors in the repository settings (public repository with a self-hosted runner).
+# Repository secrets: VAULT_ROLE_ID, VAULT_SECRET_ID (AppRole allowed to read the path below).
+# Vault path pmeig/android-spake2/data/maven-central, keys:
+#   username, password   user token of the Central Portal
+#   gpg_key              ASCII-armored private signing key
+#   gpg_passphrase       its passphrase
+# The result waits on central.sonatype.com (Deployments) until it is published by hand.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: version to release (x.y.z)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  central:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, Linux, pmeig, mvn]
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ inputs.version }}
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - name: check the version
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version"; exit 1; }'
+      - uses: actions/checkout@v6
+      # /usr/local/bin/unzip of the runners is a tar wrapper without -q (android sdk)
+      - uses: pmeig/github-actions/actions/runner/unzip@main
+      - uses: pmeig/github-actions/actions/java/setup@main
+        with:
+          java: '25'
+      - uses: pmeig/github-actions/actions/android/setup@main
+        with:
+          packages: platforms;android-36 ndk;28.2.13676358
+      - name: Rust toolchain
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup > /dev/null
+          then
+            installer=$(mktemp)
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$installer" https://sh.rustup.rs
+            sh "$installer" -y --profile minimal --default-toolchain none
+            rm -f "$installer"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal \
+            -t aarch64-linux-android -t armv7-linux-androideabi -t i686-linux-android -t x86_64-linux-android
+          rustup default stable
+      - name: tests
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml
+          cargo build --release --locked --manifest-path rust/Cargo.toml
+          ./gradlew -p jvm-test test --console=plain
+      - name: native libraries
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" bash scripts/build-native.sh
+      - name: signing key and portal token from Vault
+        env:
+          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+        uses: pmeig/github-actions/actions/secret/vault@main
+        with:
+          # never cached: the cache of this action is a downloadable artifact
+          cache: 'false'
+          secrets: |
+            pmeig/android-spake2/data/maven-central username | CENTRAL_USERNAME;
+            pmeig/android-spake2/data/maven-central password | CENTRAL_PASSWORD;
+            pmeig/android-spake2/data/maven-central gpg_key | SIGNING_KEY;
+            pmeig/android-spake2/data/maven-central gpg_passphrase | SIGNING_PASSPHRASE;
+      - name: signed publication
+        run: ./gradlew :library:publishAllPublicationsToCentralStagingRepository -Pversion="$VERSION" --no-daemon --console=plain
+      - name: upload to the Central Portal
+        run: bash scripts/central-upload.sh

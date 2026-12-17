@@ -1,0 +1,23 @@
+[package]
+name = "android-spake2"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+publish = false
+description = "Native part of the android-spake2 library: JNI over the RustCrypto spake2 crate"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+# Exact: the wire format of two peers must match.
+spake2 = "=0.4.0"
+zeroize = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

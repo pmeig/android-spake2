@@ -1,0 +1,8 @@
+.gradle/
+build/
+target/
+local.properties
+*.iml
+.idea/
+*.asc
+*.gpg

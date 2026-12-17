@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # GitHub-hosted on purpose: this repository is public, a pull request from a fork must never run on
+    # a self-hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal -c rustfmt -c clippy \
+            -t aarch64-linux-android -t armv7-linux-androideabi -t i686-linux-android -t x86_64-linux-android
+          rustup default stable
+      - name: Rust checks
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+      - name: Java API over the native library
+        run: ./gradlew -p jvm-test test --console=plain
+      - name: third-party notices are current
+        run: bash scripts/third-party-notices.sh --check
+      - name: native libraries
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash scripts/build-native.sh
+      - name: AAR and publication (unsigned)
+        run: |
+          ./gradlew :library:publishAllPublicationsToCentralStagingRepository --console=plain
+          bash scripts/central-upload.sh --dry-run
