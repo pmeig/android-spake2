@@ -1,11 +1,12 @@
 # Manual release to Maven Central. Runs on the self-hosted runner because the secrets are in the local
 # Vault. Keep this workflow on `workflow_dispatch` only, and require approval for all outside
 # contributors in the repository settings (public repository with a self-hosted runner).
-# Repository secrets: VAULT_ROLE_ID, VAULT_SECRET_ID (AppRole allowed to read the path below).
-# Vault path pmeig/android-spake2/data/maven-central, keys:
-#   username, password   user token of the Central Portal
-#   gpg_key              ASCII-armored private signing key
-#   gpg_passphrase       its passphrase
+# Repository secrets: VAULT_ROLE_ID, VAULT_SECRET_ID (AppRole allowed to read the paths below).
+# Vault entries, the ones pmeig/spring-libraries deploys with:
+#   pmeig/cicd/data/artifactory/sonatype       user, password    user token of the Central Portal
+#   pmeig/cicd/data/artifactory/sonatype/gpg   secret            private signing key, base64
+#                                              key               its id
+#                                              passphrase
 # The result waits on central.sonatype.com (Deployments) until it is published by hand.
 name: release
 
@@ -64,19 +65,29 @@ jobs:
       - name: native libraries
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" bash scripts/build-native.sh
       - name: signing key and portal token from Vault
-        env:
-          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
-          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
         uses: pmeig/github-actions/actions/secret/vault@main
         with:
           # never cached: the cache of this action is a downloadable artifact
           cache: 'false'
+          role-id: ${{ secrets.VAULT_ROLE_ID }}
+          secret-id: ${{ secrets.VAULT_SECRET_ID }}
           secrets: |
-            pmeig/android-spake2/data/maven-central username | CENTRAL_USERNAME;
-            pmeig/android-spake2/data/maven-central password | CENTRAL_PASSWORD;
-            pmeig/android-spake2/data/maven-central gpg_key | SIGNING_KEY;
-            pmeig/android-spake2/data/maven-central gpg_passphrase | SIGNING_PASSPHRASE;
+            pmeig/cicd/data/artifactory/sonatype user | CENTRAL_USERNAME;
+            pmeig/cicd/data/artifactory/sonatype password | CENTRAL_PASSWORD;
+            pmeig/cicd/data/artifactory/sonatype/gpg secret | GPG_SECRET;
+            pmeig/cicd/data/artifactory/sonatype/gpg key | GPG_KEY;
+            pmeig/cicd/data/artifactory/sonatype/gpg passphrase | SIGNING_PASSPHRASE;
       - name: signed publication
-        run: ./gradlew :library:publishAllPublicationsToCentralStagingRepository -Pversion="$VERSION" --no-daemon --console=plain
+        run: |
+          # Gradle signs with an armored key in memory: take it out of a keyring of this step only.
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill all; rm -rf "${GNUPGHOME:?}"' EXIT
+          printf '%s' "$GPG_SECRET" | base64 --decode | gpg --batch --quiet --import
+          SIGNING_KEY=$(printf '%s' "$SIGNING_PASSPHRASE" | gpg --batch --pinentry-mode loopback \
+            --passphrase-fd 0 --armor --export-secret-keys "$GPG_KEY")
+          export SIGNING_KEY
+          ./gradlew :library:publishAllPublicationsToCentralStagingRepository -Pversion="$VERSION" \
+            --no-daemon --console=plain
       - name: upload to the Central Portal
         run: bash scripts/central-upload.sh

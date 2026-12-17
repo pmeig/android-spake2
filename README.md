@@ -46,10 +46,11 @@ After a dependency change run `bash scripts/third-party-notices.sh`.
 
 ## Release (Maven Central)
 
-Once: verify the namespace `io.github.pmeig` on <https://central.sonatype.com>, create a portal user
-token and a GPG key whose public part is on a key server, then store them in Vault at
-`pmeig/android-spake2/data/maven-central` (`username`, `password`, `gpg_key`, `gpg_passphrase`) and set
-the repository secrets `VAULT_ROLE_ID` and `VAULT_SECRET_ID`.
+The namespace `io.github.pmeig`, the Central Portal token and the signing key are those of the other
+pmeig libraries, read from Vault: `pmeig/cicd/data/artifactory/sonatype` (`user`, `password`) and
+`pmeig/cicd/data/artifactory/sonatype/gpg` (`secret`: the private key in base64, `key`: its id,
+`passphrase`). Once per repository: set the secrets `VAULT_ROLE_ID` and `VAULT_SECRET_ID` and give it a
+self-hosted runner with the labels `pmeig` and `mvn`.
 
 Each release: run the `release` workflow with the version, then publish the deployment by hand on the
 portal. A published version can never be changed or removed.
